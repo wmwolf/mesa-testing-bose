@@ -16,7 +16,9 @@
 # Exit codes:
 #   0   Build succeeded; MESA_TEST_DIR written to STATUS_FILE.
 #   1   Build failed; STATUS_FILE is not written. The --dependency=afterok
-#       on launch_tests.sh will prevent tests from being submitted.
+#       on launch_tests.sh will prevent tests from being submitted. The
+#       worktree is removed (no cleanup job will run for it); build.log is
+#       kept under MESA_TMP_DIR/logs/.
 #
 # Note on MESA_DIR: `module load mesa` sets MESA_DIR to the system MESA
 # installation. We deliberately use MESA_TEST_DIR for the per-commit worktree
@@ -39,6 +41,26 @@ load_mesa_env
 
 export OMP_NUM_THREADS="${INSTALL_CPUS}"
 
+# ── Mirror worktree lock ──────────────────────────────────────────────────────
+# Every install prunes the mirror's worktree list, and each successful one
+# renames its worktree to mesa_<sha8>. `git worktree move` renames the
+# directory a moment before it updates the mirror's record of it; a prune by
+# another install in that gap would make the mirror forget the worktree, and
+# `git rev-parse HEAD` (which mesa_test runs to claim and to submit every
+# test) would then fail in it. Holding this lock around both closes the gap.
+# If the lock can't be taken (no flock, or a filesystem without locks), carry
+# on without it: the gap is only milliseconds wide.
+MIRROR_DIR="${HOME}/.mesa_test/mirror"
+WORKTREE_LOCK="${HOME}/.mesa_test/mirror.worktree.lock"
+with_worktree_lock() {
+    (
+        if ! flock -w 300 9; then
+            echo "WARNING: could not lock ${WORKTREE_LOCK}; continuing without it." >&2
+        fi
+        "$@"
+    ) 9>>"${WORKTREE_LOCK}"
+}
+
 # ── Create a temporary build directory ───────────────────────────────────────
 # We use mktemp to guarantee uniqueness across concurrent runs. After a
 # successful build we resolve the commit SHA and rename to mesa_<sha8> for
@@ -46,11 +68,33 @@ export OMP_NUM_THREADS="${INSTALL_CPUS}"
 mkdir -p "${MESA_WORK_DIR}"
 MESA_TEST_DIR=$(mktemp -d "${MESA_WORK_DIR}/mesa_XXXXXX")
 echo "Temporary build directory: ${MESA_TEST_DIR}"
-mkdir -p "${MESA_TEST_DIR}/logs"
+
+# ── On failure, remove the worktree ──────────────────────────────────────────
+# Only a worktree handed to the launcher (via STATUS_FILE, at the very end)
+# gets a cleanup job. If this job fails anywhere before that, nothing else
+# will ever remove the worktree, so remove it here, keeping build.log (if the
+# build got that far) in the run's log directory.
+HANDED_OFF=""
+remove_unused_worktree() {
+    local status=$? sha log_dir name
+    if [[ -z "${HANDED_OFF}" && -d "${MESA_TEST_DIR}" ]]; then
+        if [[ -f "${MESA_TEST_DIR}/build.log" ]]; then
+            name="${MESA_TEST_DIR}"
+            sha=$(git -C "${MESA_TEST_DIR}" rev-parse HEAD 2>/dev/null) && name="mesa_${sha:0:8}"
+            log_dir=$(mesa_log_dir "${name}")
+            mkdir -p "${log_dir}" && cp "${MESA_TEST_DIR}/build.log" "${log_dir}/" \
+                && echo "Kept the build log: ${log_dir}/build.log" >&2
+        fi
+        echo "Removing the unused worktree: ${MESA_TEST_DIR}" >&2
+        rm -rf "${MESA_TEST_DIR}" || echo "WARNING: could not remove ${MESA_TEST_DIR}." >&2
+    fi
+    exit "${status}"
+}
+trap remove_unused_worktree EXIT
 
 # ── Install MESA ──────────────────────────────────────────────────────────────
 echo "Pruning stale git worktree registrations..."
-git -C "${HOME}/.mesa_test/mirror" worktree prune
+with_worktree_lock git -C "${MIRROR_DIR}" worktree prune
 if [[ -n "${VERSION:-}" ]]; then
     echo "Installing MESA at version/branch: ${VERSION}"
     mesa_test install --mesadir="${MESA_TEST_DIR}" "${VERSION}"
@@ -88,9 +132,17 @@ if [[ -d "${NAMED_DIR}" ]]; then
     echo "Using ${NAMED_DIR} instead." >&2
 fi
 
-mv "${MESA_TEST_DIR}" "${NAMED_DIR}"
-MESA_TEST_DIR="${NAMED_DIR}"
-echo "Worktree renamed to: ${MESA_TEST_DIR}  (commit ${COMMIT_SHA})"
+# Rename with `git worktree move`, never plain mv: mv leaves the mirror's
+# record pointing at the old path, so the next install's prune deletes it and
+# this worktree stops being a git repository mid-run (see the lock above).
+# The name is only cosmetic, so if git refuses, keep the temporary name
+# rather than fail a good build.
+if with_worktree_lock git -C "${MIRROR_DIR}" worktree move "${MESA_TEST_DIR}" "${NAMED_DIR}"; then
+    MESA_TEST_DIR="${NAMED_DIR}"
+    echo "Worktree renamed to: ${MESA_TEST_DIR}  (commit ${COMMIT_SHA})"
+else
+    echo "WARNING: could not rename the worktree to ${NAMED_DIR}; keeping ${MESA_TEST_DIR}." >&2
+fi
 
 # ── Record the built SHA in the tested-commit log ─────────────────────────────
 # run_mesa_tests.sh guessed the SHA at launch (or couldn't); this is the commit
@@ -106,4 +158,5 @@ fi
 
 # ── Write the install path for the launcher job ───────────────────────────────
 echo "${MESA_TEST_DIR}" > "${STATUS_FILE}"
+HANDED_OFF="t"  # from here on, the launcher's cleanup job owns the worktree
 echo "Wrote install path to ${STATUS_FILE}"
