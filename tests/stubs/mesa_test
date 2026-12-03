@@ -47,12 +47,11 @@ case "$cmd" in
   install)
     dir="" version=""
     for a in "$@"; do case "$a" in --mesadir=*) dir="${a#--mesadir=}" ;; *) version="$a" ;; esac; done
-    git -C "$dir" init -q
-    git -C "$dir" fetch -q "${STUB_UPSTREAM:?}" '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
-    if [[ -z "$version" ]]; then ref=origin/main
-    elif git -C "$dir" rev-parse -q --verify "origin/$version" > /dev/null; then ref="origin/$version"
-    else ref="$version"; fi
-    git -C "$dir" -c advice.detachedHead=false checkout -q "$ref"
+    # Like the real one: a detached worktree of the mirror, replacing $dir.
+    mirror="${HOME}/.mesa_test/mirror"
+    sha=$(git -C "$mirror" rev-parse --verify -q "${version:-main}^{commit}")
+    rm -rf "$dir"
+    git -C "$mirror" worktree add -q --detach "$dir" "$sha"
     for m in star astero binary; do
         mkdir -p "$dir/$m/test_suite"
         printf '#!/bin/sh\necho 2\n' > "$dir/$m/test_suite/count_tests"
@@ -63,7 +62,12 @@ case "$cmd" in
     echo "install $version" >> "${STUB_STATE}/mesa_test_calls" ;;
   submit) echo "submit $*" >> "${STUB_STATE}/mesa_test_calls" ;;
   test)
-    echo "test $* skip=${MESA_SKIP_OPTIONAL-<unset>} fpe=${MESA_FPE_CHECKS_ON-<unset>} res=${MESA_TEST_SUITE_RESOLUTION_FACTOR-<unset>}" \
+    # The real one runs `git rev-parse HEAD` in the worktree to claim and to
+    # submit; an empty answer means the hub refuses both.
+    dir=""
+    for a in "$@"; do case "$a" in --mesadir=*) dir="${a#--mesadir=}" ;; esac; done
+    sha=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || sha="<broken>"
+    echo "test $* skip=${MESA_SKIP_OPTIONAL-<unset>} fpe=${MESA_FPE_CHECKS_ON-<unset>} res=${MESA_TEST_SUITE_RESOLUTION_FACTOR-<unset>} sha=${sha}" \
         >> "${STUB_STATE}/tests_run" ;;
   *) echo "stub mesa_test: unsupported command $cmd" >&2; exit 64 ;;
 esac

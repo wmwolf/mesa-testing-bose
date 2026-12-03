@@ -42,6 +42,15 @@ MESA_WORK_DIR="${MESA_WORK_DIR:-${HOME}/.mesa_test/work}"
 # /tmp is node-local, and ~ is not expanded by tools like mktemp.
 MESA_TMP_DIR="${MESA_TMP_DIR:-${MESA_WORK_DIR}/.tmp}"
 
+# Per-run Slurm logs (test arrays, cleanup, a failed build's build.log) go in
+# a directory of their own under MESA_TMP_DIR, never inside the worktree:
+# cleanup deletes the worktree, and the logs are the evidence when a test goes
+# missing. Named after the worktree (mesa_<sha8>) plus the run ID, so a commit
+# tested twice gets two directories. Nothing deletes these; see README.md.
+mesa_log_dir() {
+    echo "${MESA_TMP_DIR}/logs/$(basename "$1")_${MESA_RUN_ID:-$(date +%Y%m%dT%H%M%S)}"
+}
+
 # ── Tested-commit log ─────────────────────────────────────────────────────────
 # CSV with one row per run_mesa_tests.sh launch (see README.md). Machine-local
 # state, kept next to mesa_test's own config and mirror rather than in this

@@ -57,7 +57,9 @@ fi
 echo "Submitting ${NTESTS} test(s) for module '${MODULE}'" >&2
 
 # ── Ensure log directory exists ───────────────────────────────────────────────
-LOG_DIR="${MESA_TEST_DIR}/logs"
+# Outside the worktree, so the logs survive cleanup. launch_tests.sh sets
+# MESA_LOG_DIR so every module of a run shares one directory.
+LOG_DIR="${MESA_LOG_DIR:-$(mesa_log_dir "${MESA_TEST_DIR}")}"
 mkdir -p "${LOG_DIR}"
 
 # ── Submit array job ──────────────────────────────────────────────────────────

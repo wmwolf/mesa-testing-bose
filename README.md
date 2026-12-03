@@ -18,6 +18,38 @@ Settings (partition, resources, work directory, log location) live in
 `config.sh`; any of the `${VAR:-default}` settings can be overridden from the
 environment.
 
+Each build gets its own `git worktree` of `mesa_test`'s mirror under
+`MESA_WORK_DIR`, named `mesa_<sha8>`, so any number of commits can be in
+flight at once. If the build fails, `install_mesa.sh` removes the worktree
+itself (no cleanup job is ever submitted for it).
+
+**Renaming worktrees.** `install_mesa.sh` renames the worktree with
+`git worktree move`, never plain `mv`, and holds a lock
+(`~/.mesa_test/mirror.worktree.lock`) around that and its
+`git worktree prune`. A worktree moved with `mv` keeps working only until the
+next install's prune: the mirror then forgets it, `git rev-parse HEAD` fails
+in it, and `mesa_test` can't claim or submit any test still running there
+(tests started later never show as pending; tests already running stay
+pending until the claim lapses).
+
+## Logs
+
+All under `MESA_TMP_DIR` (`MESA_WORK_DIR/.tmp` by default), outside the
+worktrees, so they survive cleanup:
+
+| file | written by |
+|------|------------|
+| `mesa_install_<version>.log`, `mesa_launch_<version>.log` | install and launcher jobs. The launch log lists the array and cleanup job IDs and the run's log directory. |
+| `logs/mesa_<sha8>_<run_id>/<module>-<N>.log` | test `<N>` of each module's array (`<N>` is the number `list_tests` gives it) |
+| `logs/mesa_<sha8>_<run_id>/cleanup.log` | the cleanup job |
+| `logs/mesa_<sha8>_<run_id>/build.log` | a failed build's `build.log`, kept when its worktree is removed |
+
+Nothing deletes the `logs/` directories. To clear out ones over a month old:
+
+```bash
+find "${MESA_TMP_DIR:-$HOME/.mesa_test/work/.tmp}/logs" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
+```
+
 ## Running tests
 
 ### Let MESATestHub choose: `run_best_commit.sh`
@@ -136,6 +168,8 @@ tests/run_tests.sh
 
 This runs the whole pipeline against stub `sbatch`, `module`, and `mesa_test`
 commands (in `tests/stubs/`) under a throwaway `$HOME`. The stub `sbatch` runs
-each job immediately and honours `--export` and `afterok` dependencies. No
-Slurm, MESA, or network is needed, and your real `~/.mesa_test` is never
-touched.
+each job immediately and honours `--export` and `afterok` dependencies. The
+stub `mesa_test` makes real worktrees of a local mirror and, like the real
+one, looks up the SHA with `git rev-parse HEAD` when it runs a test, so the
+tests catch a worktree the mirror has forgotten. No Slurm, MESA, or network is
+needed, and your real `~/.mesa_test` is never touched.

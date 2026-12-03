@@ -143,6 +143,9 @@ STUB_BUILD_FAIL=1 run "${RMT}" feature
 check "build-failure row written" "$(field 6 commit_sha)" "${FEATURE_SHA}"
 check "completed_at blank (cleanup never ran)" "$(field 6 completed_at)" ""
 check "no tests ran" "$(cat "${STUB_STATE}/tests_run" 2>/dev/null)" ""
+check "failed build's worktree removed" "$(ls -d "${HOME}"/.mesa_test/work/mesa_* 2>/dev/null)" ""
+contains "failed build's build.log kept, named by commit" \
+    "$(cat "${HOME}"/.mesa_test/work/.tmp/logs/mesa_"${FEATURE_SHA:0:8}"_"$(field 6 run_id)"/build.log 2>/dev/null)" "build failed"
 run "${RMT}" feature
 check "retry of failed build is refused" "${STATUS}" 1
 contains "refusal says it never completed" "${OUT}" "not completed (cleanup never ran"
@@ -165,6 +168,33 @@ MESA_MIRROR_DIR="${SANDBOX}/no-such-mirror" run "${RMT}" --skip-optional feature
 contains "warns that the check is skipped" "${OUT}" "Skipping the duplicate check"
 check "install job filled in the SHA" "$(field 7 commit_sha)" "${FEATURE_SHA}"
 contains "and cleanup still stamped it" "$(field 7 completed_at)" "T"
+
+echo "== overlapping commits: a later install must not break an earlier worktree"
+# On the cluster, commit B's install can start while commit A's tests are
+# still running. B's install prunes the mirror's worktree list; A's worktree
+# must survive that, or mesa_test can't find A's SHA to claim and submit.
+# Calls the job scripts directly (no run_mesa_tests.sh), so no log rows.
+reset_state
+WORK="${HOME}/.mesa_test/work"
+SA=$(mktemp "${WORK}/.tmp/a_XXXXXX.status")
+SB=$(mktemp "${WORK}/.tmp/b_XXXXXX.status")
+STATUS_FILE="${SA}" VERSION=main run bash "${REPO}/install_mesa.sh"
+check "install A succeeds" "${STATUS}" 0
+WT_A=$(cat "${SA}")
+check "A's worktree is named after its commit" "$(basename "${WT_A}")" "mesa_${MAIN_SHA:0:8}"
+STATUS_FILE="${SB}" VERSION=feature run bash "${REPO}/install_mesa.sh"
+check "install B succeeds" "${STATUS}" 0
+check "git still works in A after B's install" "$(git -C "${WT_A}" rev-parse HEAD 2>&1)" "${MAIN_SHA}"
+STATUS_FILE="${SA}" run bash "${REPO}/launch_tests.sh"
+check "A's tests launch" "${STATUS}" 0
+check "all of A's tests can find A's SHA" "$(grep -c "sha=${MAIN_SHA}\$" "${STUB_STATE}/tests_run")" 6
+LOGS_A=$(sed -n 's/^Logs: //p' <<< "${OUT}")
+STATUS_FILE="${SB}" run bash "${REPO}/launch_tests.sh"
+check "all of B's tests can find B's SHA" "$(grep -c "sha=${FEATURE_SHA}\$" "${STUB_STATE}/tests_run")" 6
+check "both worktrees cleaned up completely" "$(ls -d "${WORK}"/mesa_* 2>/dev/null)" ""
+contains "A's logs are outside the worktree" "${LOGS_A}" "${WORK}/.tmp/logs/mesa_${MAIN_SHA:0:8}_"
+check "A's test logs survive cleanup" "$(ls "${LOGS_A}"/star-*.log 2>/dev/null | wc -l)" 2
+contains "A's cleanup succeeded" "$(cat "${LOGS_A}/cleanup.log" 2>/dev/null)" "Cleanup complete."
 
 echo "== run_best_commit.sh: parsing request_work"
 SAMPLE_SHA=cc281a57addd11fd46370c6c1584d2b1fc2734cd

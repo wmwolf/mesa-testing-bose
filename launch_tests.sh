@@ -38,6 +38,13 @@ fi
 
 echo "Launching tests for MESA worktree at: ${MESA_TEST_DIR}"
 
+# ── Log directory for this run ────────────────────────────────────────────────
+# Outside the worktree, so the logs survive cleanup (see mesa_log_dir in
+# config.sh). Exported for submit_module_tests.sh.
+export MESA_LOG_DIR="${MESA_LOG_DIR:-$(mesa_log_dir "${MESA_TEST_DIR}")}"
+mkdir -p "${MESA_LOG_DIR}"
+echo "Logs: ${MESA_LOG_DIR}"
+
 # ── Submit array jobs for all modules, collecting job IDs ─────────────────────
 MODULE_JOB_IDS=()
 
@@ -59,7 +66,10 @@ for JID in "${MODULE_JOB_IDS[@]:1}"; do
     DEPENDENCY_STR="${DEPENDENCY_STR}:${JID}"
 done
 
-CLEANUP_LOG="${MESA_TEST_DIR}/logs/cleanup.log"
+# Never inside MESA_TEST_DIR: the job holds this file open while it deletes
+# that directory, and on NFS an open file can't be deleted (it becomes a
+# hidden .nfsXXXX file), so rm -rf would fail and leave an empty logs/ behind.
+CLEANUP_LOG="${MESA_LOG_DIR}/cleanup.log"
 
 CLEANUP_JOB_ID=$(sbatch --parsable \
     --partition="${SLURM_PARTITION}" \
